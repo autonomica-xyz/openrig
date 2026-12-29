@@ -53,6 +53,9 @@ export const PHASE_D_POLICIES = [
   "quiet-release",
   // A person's mode ends at its scheduled end: one job per application.
   "mode-scheduled-end",
+  // Cost scheduling (opt-in, off by default): the async Batch API lane for pending rows tagged
+  // exec:batch — one job, armed at daemon start only when the config enables it.
+  "cost-window-batch",
   // Seat pool (#3395): one job per model member with a `pool` block, ensured by the daemon on launch, re-apply and
   // daemon start once the job is armed (see seat-pool-registration.ts).
   "seat-pool",

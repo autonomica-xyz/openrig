@@ -202,6 +202,13 @@ import { makeSeatPoolExecutor, readSeatPoolDispatchWindow, readSeatPoolHold, sea
 import { armSeatPoolOnLaunch, reconcileSeatPoolsAtStartup, seatPoolArming, seatPoolNotArmedText } from "./domain/seat-pool-registration.js";
 import { DeclaredWatchdogs } from "./domain/declared-watchdogs.js";
 import { runSeatPoolDispatchGuard } from "./domain/seat-pool-dispatch-guard.js";
+// Cost scheduling (opt-in, off by default): off-peak price deferral in the pool's dispatch guard
+// and the async Batch API lane as one watchdog policy.
+import { loadCostSchedulingConfig } from "./domain/cost-scheduling-config.js";
+import { setProviderHolidays } from "./domain/offpeak-scheduler.js";
+import { makeCostSchedulingPoolGuardRunner } from "./domain/cost-scheduling-pool-guard.js";
+import { armCostWindowBatch, COST_WINDOW_BATCH_POLICY, makeCostWindowBatchPolicy } from "./domain/policies/cost-window-batch.js";
+import { FileBatchCheckpointStore } from "./domain/batch-api-executor.js";
 import { SeatLifecycleService } from "./domain/seat-lifecycle-service.js";
 import { convergeOp } from "./domain/topology-converge.js";
 import { diagnoseRigParked } from "./domain/parked-query.js";
@@ -3006,6 +3013,15 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
     // runtime adapters and the filesystem, and the dispatch guard's runner; it runs only through the policy.
     const seatPoolSlots = new SeatPoolSlotsRepository(db);
     const seatPoolStops = new SeatLifecycleService({ db, rigRepo, sessionRegistry, eventBus, tmuxAdapter });
+    // Cost scheduling, read once here: env or <OPENRIG_HOME>/cost-scheduling.json, off unless the
+    // operator opted in. An invalid config means off plus a warning, never a failed start. The
+    // DeepSeek holiday calendar comes with the config (the operator supplies it); changes take
+    // effect at the next start, while the batch policy re-reads the file on every tick.
+    const costScheduling = loadCostSchedulingConfig({ env: process.env, home: OPENRIG_HOME });
+    const costSchedulingBatchDir = nodePath.join(OPENRIG_HOME, "cost-scheduling", "batch");
+    if (costScheduling.enabled && costScheduling.deepseekHolidays.length > 0) {
+      setProviderHolidays("deepseek", costScheduling.deepseekHolidays);
+    }
     // The pool's reads, shared by the executor and the parked-owner consumer's dispatch window (#4502).
     const seatPoolReads: SeatPoolStateReads = {
       db,
@@ -3052,7 +3068,18 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
         }),
       },
       // #4061: the block's `dispatch_guard`, run as an argv with a short timeout, once per planned move.
-      dispatchGuard: runSeatPoolDispatchGuard,
+      // Cost scheduling (opt-in) wraps it: a price deferral vetoes the move first, then the external
+      // guard runs; when the feature is off the runner is exactly the plain one.
+      ...(costScheduling.enabled
+        ? { dispatchGuard: makeCostSchedulingPoolGuardRunner({
+            config: costScheduling,
+            queueRepo: queueRepoInstance,
+            base: runSeatPoolDispatchGuard,
+            ...(costScheduling.batch?.enabled === true
+              ? { readBatchCheckpoints: () => new FileBatchCheckpointStore(costSchedulingBatchDir).list() }
+              : {}),
+          }) }
+        : { dispatchGuard: runSeatPoolDispatchGuard }),
     });
     waitForPoolAfterDown = async rigId => {
       if (readSeatPoolHold(db, rigId).stoppedSeq !== null) await seatPoolExecutor.idle(rigId);
@@ -3279,9 +3306,25 @@ export async function createDaemon(opts?: DaemonOptions): Promise<DaemonResult> 
           jobsRepo: watchdogJobsRepoInstance,
           home: OPENRIG_HOME,
         }),
+        // Cost scheduling's async Batch API lane (opt-in): one policy, one job (armed below),
+        // re-reading the config each tick so "off" stops it without a restart.
+        ...(costScheduling.enabled
+          ? [makeCostWindowBatchPolicy({
+              readConfig: () => loadCostSchedulingConfig({ env: process.env, home: OPENRIG_HOME }),
+              queueRepo: queueRepoInstance,
+              checkpointDir: costSchedulingBatchDir,
+            })]
+          : []),
         ...(seatPoolArmed.armed ? [seatPoolPolicy] : []),
       ],
     });
+    // The batch lane's one job, ensured only when the config turns both switches on; with the
+    // feature off nothing is registered and nothing changes. An operator-stopped job stays stopped.
+    if (costScheduling.enabled && costScheduling.batch?.enabled === true) {
+      const armed = armCostWindowBatch({ jobsRepo: watchdogJobsRepoInstance, checkpointDir: costSchedulingBatchDir,
+        warn: (message: string) => console.warn(message) });
+      if (armed === null) console.warn(`[watchdog] ${COST_WINDOW_BATCH_POLICY} could not be armed at startup; cost-scheduling batch stays idle`);
+    }
     queueRepoInstance.startWaitReminders();
     const retryMissedDutyNotices = missedDutyNoticeRetry(queueRepoInstance, { everyMs: resolveWakeRetryIntervalSeconds() * 1000,
       onError: (jobId, error) => console.error(`[watchdog] missed-duty notice for ${jobId} not recorded: ${(error as Error).message}`) });
