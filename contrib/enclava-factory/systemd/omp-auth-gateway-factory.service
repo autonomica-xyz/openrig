@@ -1,0 +1,13 @@
+[Unit]
+Description=omp auth-gateway for Enclava factory Pi fallback (loopback 127.0.0.1:18081)
+After=omp-auth-broker-factory.service
+Requires=omp-auth-broker-factory.service
+
+[Service]
+Environment=OMP_AUTH_BROKER_URL=http://127.0.0.1:18080
+ExecStart=/home/factory-user/.local/bin/omp auth-gateway serve --bind=127.0.0.1:18081
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
