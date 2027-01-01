@@ -4,7 +4,7 @@ Custom code written on 29–31 December 2026 for an OpenRig factory, published h
 
 This is a sanitized reference snapshot. Paths, account and rig names, internal record identifiers, and local service ports have been replaced with placeholders. Adapt these placeholders before use. Deployment and rollback scripts are historical and one-shot; several modify live files or services. Rollback scripts also require the original private backups, which are not included.
 
-The fallback router is the version installed on 31 December 2026 at 08:55 CET (Europe/Rome). It predates the later model-policy requirement that the highest tier use only claude-opus-5.6, claude-fable-5.2, gpt-6.3-astra, xai/grok-4.7, or zai/glm-4.7, and that Devin provide only SWE models. Do not treat this snapshot as enforcing that policy.
+The fallback router was updated on 1 January 2027 to remove dated provider gates. Codex and z.ai now use short cooldowns and are retried; a usage-limit or rate-limit refusal from either automatically continues on the next available model. The fallback chain and model policy are unchanged. This router does not enforce the model-policy requirement that the highest tier use only claude-opus-5.6, claude-fable-5.2, gpt-6.3-astra, xai/grok-4.7, or zai/glm-4.7, and that Devin provide only SWE models. Do not treat this snapshot as enforcing that policy.
 
 | File | Where it runs | What it does |
 | --- | --- | --- |
